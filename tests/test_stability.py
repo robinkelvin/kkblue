@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from common import DATA, ROOT, Yahoo, call, site
-import drawings, journal, market, paths, scanner, server
+import drawings, journal, market, news, paths, scanner, server
 
 UTC = dt.timezone.utc
 FEW = {"pairs": [{"symbol": s + "=X"} for s in ("EURUSD", "GBPJPY", "AUDCAD", "EURCHF", "NZDCAD", "USDCNY", "USDTRY", "EURNOK")]}
@@ -38,6 +38,8 @@ class Scan(unittest.TestCase):
     def test_a_small_update_gives_the_same_result_as_a_full_download(self):
         first = scanner.scan()
         self.assertEqual((len(first["pairs"]), first["errors"]), (8, []))
+        for p in first["pairs"]:                                                    # every suggestion that is not over has a probability
+            self.assertEqual("odds" in p, p["list"] in scanner.LISTS[:2] and not p.get("over"), p)
         full, self.yahoo.asked[:] = len(self.yahoo.asked), []
         second = scanner.scan()
         self.assertEqual(len(self.yahoo.asked), full)
@@ -241,7 +243,7 @@ class Life(unittest.TestCase):
             turns.append(seconds)
             if len(turns) == 4:
                 raise SystemExit
-        with mock.patch.object(server, "time", mock.Mock(sleep=sleep, monotonic=time.monotonic)), \
+        with mock.patch.object(server, "time", mock.Mock(sleep=sleep, monotonic=time.monotonic)), mock.patch.object(news, "tick"), \
                 mock.patch.object(scanner, "is_due", side_effect=[ValueError, OSError, RecursionError, KeyError]), self.assertRaises(SystemExit):
             server.scan_loop(6)
         self.assertEqual(turns, [60] * 4)

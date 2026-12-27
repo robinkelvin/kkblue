@@ -28,6 +28,7 @@ atexit.register(shutil.rmtree, DATA, ignore_errors=True)
 sys.path.insert(0, os.path.join(ROOT, "app"))
 
 import market  # noqa: E402
+import news  # noqa: E402
 import server  # noqa: E402
 
 FIRST = dt.date(2000, 1, 3)
@@ -142,6 +143,31 @@ class Yahoo(socketserver.ThreadingTCPServer):                    # not http.serv
 
     def handle_error(self, request, client_address):
         pass                                                  # the app hung up, as some tests want it to
+
+
+# ---------------------------------------------------------------- pretend news
+
+def fake_news(url, limit=0):
+    """A calendar and news feeds made up on the spot, so that no test reads the real ones (ForexFactory blocks
+    whoever asks too often)."""
+    import email.utils
+    now = time.time()
+    if url == news.CALENDAR:
+        iso = lambda s: dt.datetime.fromtimestamp(s, dt.timezone.utc).isoformat()
+        return json.dumps([
+            {"title": "Non-Farm Employment Change", "country": "USD", "date": iso(now + 2 * 86400), "impact": "High", "forecast": "180K", "previous": "175K"},
+            {"title": "BOJ Policy Rate", "country": "JPY", "date": iso(now + 86400), "impact": "High", "forecast": "0.75%", "previous": "0.50%"},
+            {"title": "CPI Flash Estimate y/y", "country": "EUR", "date": iso(now - 3600), "impact": "Medium", "forecast": "2.1%", "previous": "2.2%"},
+            {"title": "Bank Holiday", "country": "NZD", "date": iso(now + 3 * 86400), "impact": "Holiday", "forecast": "", "previous": ""},
+            {"title": "Building Permits", "country": "AUD", "date": iso(now), "impact": "Low", "forecast": "", "previous": ""},
+        ]).encode()
+    name = next(n for n, u, _ in news.FEEDS if u == url)
+    item = lambda i: (f"<item><title>{name} {i}: the dollar rises as the yen slips</title><link>https://example.com/{i}</link>"
+                      f"<pubDate>{email.utils.formatdate(now - i * 3600 - len(name))}</pubDate><description>&lt;p&gt;Story {i}&lt;/p&gt;</description></item>")
+    return f'<?xml version="1.0"?><rss version="2.0"><channel>{"".join(item(i) for i in range(3))}</channel></rss>'.encode()
+
+
+news._get = fake_news
 
 
 # ---------------------------------------------------------------- the app's own server

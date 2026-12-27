@@ -124,13 +124,14 @@ def read_json(path, default, keep=False):
             time.sleep(wait)
 
 
-def write_json(path, obj):
-    """Write to a temp file, then swap it in, so a reader never sees half a file."""
+def write_json(path, obj, private=False):
+    """Write to a temp file, then swap it in, so a reader never sees half a file. private: only
+    this user may read it (keys)."""
     text = json.dumps(obj, separators=(",", ":"), allow_nan=False)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8", opener=(lambda p, f: os.open(p, f, 0o600)) if private else None) as f:
             f.write(text)
             if not path.startswith(PRICES_DIR):               # prices can be downloaded again, a journal cannot:
                 f.flush()                                     # it must be on the disk before the old one goes,

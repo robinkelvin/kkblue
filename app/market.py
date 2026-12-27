@@ -4,12 +4,13 @@
     4-hour bars   [start (unix seconds), o, h, l, c]              both oldest first
 
 No single Yahoo series can be trusted, so the pairs we rate are built from three:
-    weekly   the only long history, but about one close in six is wrong (often it is
-             Friday's OPENING price) and some lows are hundreds of pips too deep
+    hourly   by far the most exact once its wicks are cleaned, but only two years exist
     daily    highs and lows are clean but miss the last hours before the New York
              close; closes just repeat the open and are never used
-    hourly   the most complete, but only two years exist, and wicks need cleaning
-docs/RESEARCH.md has the measurements. Exotics use the weekly series as it comes.
+    weekly   the only long history, but one close in four is more than 15 pips off (often
+             it is Friday's OPENING price) and some lows are hundreds of pips too deep
+docs/RESEARCH.md has the measurements against a broker's own candles. Exotics use the
+weekly series as it comes.
 """
 
 import base64
@@ -38,8 +39,15 @@ FULL_HISTORY = "period1=946857600&period2={now}"
 TWO_YEARS = "range=730d"                 # all the hourly data Yahoo has
 REFRESH_FULL_AFTER = 30 * 86400
 PATIENCE = 8                             # seconds of silence before asking again; answers take under one
-CACHE = 3                                # raise it when cached bars change meaning
+CACHE = 4                                # raise it when cached bars change meaning
 UTC = dt.timezone.utc
+# Yahoo quotes every pair a small, steady step beside the middle price: EUR/USD is 4 pips too high,
+# most crosses are 1 or 2 too low. In 1/100,000 of the price, measured on 710 days against the
+# European Central Bank's reference rates; both years gave the same steps.
+STEPS = {"EURUSD": 35, "NZDUSD": 32, "AUDUSD": 28, "GBPUSD": 6, "CADJPY": -3, "EURJPY": -3, "GBPJPY": -3,
+         "USDCAD": -4, "USDJPY": -4, "EURAUD": -5, "AUDJPY": -6, "EURGBP": -6, "GBPAUD": -6, "AUDNZD": -7,
+         "GBPNZD": -8, "EURNZD": -10, "USDCHF": -10, "EURCAD": -11, "NZDJPY": -11, "GBPCAD": -12, "AUDCAD": -13,
+         "CADCHF": -15, "EURCHF": -15, "GBPCHF": -17, "AUDCHF": -18, "NZDCAD": -18, "NZDCHF": -23}
 
 
 # ---------------------------------------------------------------- calendar
@@ -66,9 +74,11 @@ def _us_summer(year):
     return tuple((d + dt.timedelta(days=(6 - d.weekday()) % 7)).timestamp() for d in (a, b))
 
 
-def is_open(now):
-    """FX trades from Sunday 17:00 to Friday 17:00 New York."""
-    return broker(now.timestamp()).weekday() < 5
+def trades(ts):
+    """FX trades from Sunday 17:00 to Friday 17:00 New York and rests on Christmas Day and New Year's
+    Day. Yahoo quotes on, but those prices are made up: up to 55 pips from the brokers' last ones."""
+    t = broker(ts)
+    return t.weekday() < 5 and (t.month, t.day) not in ((12, 25), (1, 1))
 
 
 @functools.lru_cache(20_000)                     # all pairs share the same two years of hours
@@ -156,7 +166,7 @@ def _fetch(symbol, interval, span):
     path = URL.format(sym=urllib.parse.quote(symbol), iv=interval, span=span)
     for attempt in range(3):
         try:
-            return json.loads(_get(path))["chart"]["result"][0]
+            return {**json.loads(_get(path))["chart"]["result"][0], "step": STEPS.get(symbol[:6], 0)}
         except (Limited, socket.gaierror, ConnectionRefusedError):      # trying again at once cannot help
             raise
         except Exception:  # noqa: BLE001 - a hiccup of the network or of Yahoo
@@ -166,11 +176,11 @@ def _fetch(symbol, interval, span):
 
 
 def _rows(result):
-    q = result["indicators"]["quote"][0]
-    for i, ts in enumerate(result.get("timestamp") or []):
-        o, h, l, c = (q[k][i] for k in ("open", "high", "low", "close"))
+    """Yahoo's candles at middle prices."""
+    q, k = result["indicators"]["quote"][0], 1 + result.get("step", 0) / 1e5
+    for ts, o, h, l, c in zip(result.get("timestamp") or [], q["open"], q["high"], q["low"], q["close"]):
         if None not in (o, h, l, c) and min(o, h, l, c) > 0:
-            yield ts, o, h, l, c
+            yield ts, o / k, h / k, l / k, c / k
 
 
 def _day(ts):
@@ -209,30 +219,36 @@ def to_days(result):
     return out
 
 
-def to_hours(result, skew=None):
-    """([ts, o, h, l, c] rows, skew) with the two faults of the hourly feed undone:
+def to_hours(result, known=None):
+    """([ts, o, h, l, c] rows, [skew, dip]) with the two faults of the hourly feed undone:
       * some crosses quote every low a few pips too low (AUD/CAD 7.5, year after year).
-        Upper and lower wicks should be equally long, so the difference is the error.
-      * spreads blow out at the 17:00 New York rollover and leave false wicks. Those
-        two hours only reach as far as the hours around them did."""
-    rows = [list(r) for r in _rows(result) if broker(r[0]).weekday() < 5]
+        Upper and lower wicks should be equally long, so the difference is the skew.
+      * spreads blow out around the 17:00 New York rollover and leave false wicks, up to
+        84 pips long. The hour before it and the two after it only reach as far as the
+        hours around them did. How far the bid usually falls in that hour is the dip.
+    known: skew and dip of the full two years, when result covers only the last days."""
+    rows = [list(r) for r in _rows(result) if trades(r[0])]
     if not rows:
         raise ValueError("no hourly prices")
     mid = median(r[4] for r in rows)
     rows = [r for r in rows if 0.4 < r[1] / mid < 2.5 and 0.4 < r[4] / mid < 2.5]
-    if skew is None:
-        skew = median(min(o, c) - l for _, o, h, l, c in rows) - median(h - max(o, c) for _, o, h, l, c in rows)
+    hour = [broker(r[0]).hour for r in rows]
+    if known is None:
+        known = [median(min(o, c) - l for _, o, h, l, c in rows) - median(h - max(o, c) for _, o, h, l, c in rows),
+                 median([min(a[4], b[1], b[4], c[1]) - b[3] for a, b, c, at in zip(rows, rows[1:], rows[2:], hour[1:])
+                         if at == 0 and c[0] - a[0] == 7200] or [0])]
+    skew = known[0]
     for r in rows:
         top, bot = max(r[1], r[4]), min(r[1], r[4])
         r[2], r[3] = max(r[2] + min(skew, 0), top), min(r[3] + max(skew, 0), bot)
-    calm = [broker(r[0]).hour > 1 for r in rows]
+    calm = [1 < at < 23 for at in hour]
     for i, r in enumerate(rows):
         if not calm[i]:
             near = [rows[j] for js in (range(i - 1, max(i - 4, -1), -1), range(i + 1, min(i + 4, len(rows))))
-                    for j in [next((j for j in js if calm[j]), None)] if j is not None]
+                    for j in [next((j for j in js if calm[j]), None)] if j is not None and abs(rows[j][0] - r[0]) < 5 * 3600]
             r[2] = min(r[2], max(r[1], r[4], *(n[2] for n in near)))
             r[3] = max(r[3], min(r[1], r[4], *(n[3] for n in near)))
-    return rows, skew
+    return rows, known
 
 
 def group(rows, key):
@@ -262,20 +278,25 @@ def week_key(ts):
 def clean(bars):
     """Return (bars, repaired_weeks). Drops prices wildly off their neighbours and
     widens a high/low that does not contain the open and close."""
-    out, repaired = [], []
+    out, repaired, closes = [], [], [b["c"] for b in bars]
     for i, b in enumerate(bars):
-        near = [x["c"] for x in bars[max(0, i - 3):i] + bars[i + 1:i + 4]]
-        if len(near) >= 3 and not 0.6 < b["c"] / median(near) < 1.67:
+        o, h, l, c = b["o"], b["h"], b["l"], b["c"]
+        near, top, bot = closes[max(0, i - 3):i + 4], max(o, c), min(o, c)
+        if max(near) < 1.3 * min(near) and top < 1.25 * bot and top <= h < 1.35 * top and 0.65 * bot < l <= bot:
+            out.append(b)                             # nearly always: nothing below could find fault with it
+            continue
+        near = closes[max(0, i - 3):i] + closes[i + 1:i + 4]
+        if len(near) >= 3 and not 0.6 < c / median(near) < 1.67:
             repaired.append(b["week"])
             continue
-        mid = median(near) if len(near) >= 3 else b["c"]
-        o = b["o"] if 0.6 < b["o"] / mid < 1.67 else b["c"]
-        top, bot = max(o, b["c"]), min(o, b["c"])
-        h = b["h"] if top <= b["h"] < top * 1.35 else top
-        l = b["l"] if bot * 0.65 < b["l"] <= bot else bot
+        mid = median(near) if len(near) >= 3 else c
+        o = o if 0.6 < o / mid < 1.67 else c
+        top, bot = max(o, c), min(o, c)
+        h = h if top <= h < top * 1.35 else top
+        l = l if bot * 0.65 < l <= bot else bot
         if (o, h, l) != (b["o"], b["h"], b["l"]):
             repaired.append(b["week"])
-        out.append({"week": b["week"], "o": o, "h": h, "l": l, "c": b["c"]})
+        out.append({"week": b["week"], "o": o, "h": h, "l": l, "c": c})
     return out, repaired
 
 
@@ -291,42 +312,50 @@ def _friday_close(c, after, friday, span):
 
 
 def by_week(four):
-    """{week: [high, low, late high, late low, close]} from 4-hour candles. "Late" is the
-    last candle of each day, the hours that daily and weekly candles leave out."""
+    """{week: [{weekday: [high, low, evening high, evening low]}, close]} from 4-hour candles. The
+    evening, the last four hours before New York closes, is what daily candles leave out."""
     out = {}
     for ts, _o, h, l, c in four:
-        w = out.setdefault(week_key(ts), [h, l, 0, float("inf"), c])
-        w[0], w[1], w[4] = max(w[0], h), min(w[1], l), c
-        if broker(ts).hour == 20:
-            w[2], w[3] = max(w[2], h), min(w[3], l)
+        at, w = broker(ts), out.setdefault(week_key(ts), [{}, 0])
+        d, i = w[0].setdefault(at.weekday(), [0, float("inf"), 0, float("inf")]), 2 if at.hour == 20 else 0
+        d[i], d[i + 1], w[1] = max(d[i], h), min(d[i + 1], l), c
+    if four and broker(four[0][0]).weekday():
+        del out[week_key(four[0][0])]                 # the two years begin in the middle of a week
     return out
 
 
-def repair(bars, days, hours):
-    """Correct weekly bars with the daily series and, where it exists, the hourly one.
-    With three witnesses the middle value wins, so one bad source cannot do harm."""
+def _reach(hours, day, span, further):
+    """One day's high (further=max) or low (min). The hours are right within a pip or two. The daily
+    candle corrects them when it reaches clearly less far, or a little further. Much further is one
+    of its own spikes: 76 of 92 were impossible prices."""
+    gap = abs(day - hours) / span
+    return hours if gap < 0.05 or (gap > 0.1 and further(day, hours) == day) else day
+
+
+def repair(bars, days, hours, dip=0):
+    """Correct weekly bars with the hourly series where it exists, else with the daily one. Yahoo's
+    week starts two hours late. Brokers chart the bid, which the wide spread of Sunday night pushes
+    down by about as much as the nightly dip, so that is where their weekly candles open."""
     out, spans = [], []
     for i, b in enumerate(bars):
         o, h, l, c = b["o"], b["h"], b["l"], b["c"]
         d, hr = days.get(b["week"]), hours.get(b["week"])
-        after = bars[i + 1]["o"] if i + 1 < len(bars) else None
         if d:
             hi, lo = max(x[2] for x in d), min(x[3] for x in d)
             spans.append(hi - lo)
             span = median(spans[-26:])
             if hr:
-                h, l = max(median((h, hi, hr[0])), hr[2]), min(median((l, lo, hr[1])), hr[3])
-                if after is not None:
-                    c = median((c, after, hr[4]))
-                else:                                 # the weekend: Monday's open is not here yet
-                    c = (c + hr[4]) / 2 if abs(c - hr[4]) < 0.15 * span else hr[4]
+                (week, c), o = hr, o - dip
+                seen = {x[0]: x[2:] for x in d}
+                h = max(max(_reach(x[0], seen[k][0], span, max) if k in seen else x[0], x[2]) for k, x in week.items())
+                l = min(min(_reach(x[1], seen[k][1], span, min) if k in seen else x[1], x[3]) for k, x in week.items())
             else:
                 if len(d) >= 5:
                     h, l = hi, lo
                 else:                                 # a day is missing: allow for it
                     h, l = (h if h - hi < span / 2 else hi), (l if lo - l < span / 2 else lo)
-                if after is not None and d[-1][0] == 4:
-                    c = _friday_close(c, after, d[-1], span)
+                if i + 1 < len(bars) and d[-1][0] == 4:
+                    c = _friday_close(c, bars[i + 1]["o"], d[-1], span)
         o, h, l, c = short((o, max(h, o, c), min(l, o, c), c))
         out.append({"week": b["week"], "o": o, "h": h, "l": l, "c": c})
     return out
@@ -354,22 +383,25 @@ def cached_intraday(symbol):
 def intraday(symbol, now=None, max_age=0):
     """Two years of 4-hour candles, the last one still forming. Fetches only what is
     missing, and nothing at all if the cache is younger than max_age seconds."""
-    now = (now or dt.datetime.now(UTC)).timestamp()
-    old = _load(paths.INTRADAY_DIR, symbol)
+    return _intraday(symbol, now or dt.datetime.now(UTC), max_age)["bars"]
+
+
+def _intraday(symbol, now, max_age=0):
+    now, old = now.timestamp(), _load(paths.INTRADAY_DIR, symbol)
     age = abs(now - old["at"]) if old else 1e9          # abs: from the future, if the computer's clock was wrong
     if age < max_age:
-        return old["bars"]
+        return old
     gap = age if old and abs(now - old["full_at"]) < REFRESH_FULL_AFTER else 1e9
     span = "range=5d" if gap < 3 * 86400 else "range=1mo" if gap < 25 * 86400 else TWO_YEARS
     full = span == TWO_YEARS
-    rows, skew = to_hours(_fetch(symbol, "60m", span), None if full else old["skew"])
+    rows, faults = to_hours(_fetch(symbol, "60m", span), None if full else old["faults"])
     bars = [[b[0]] + short(b[1:]) for b in group(rows, _slot)]
     if not full:
         bars = bars[1:]                               # the first may have been cut short
         bars = [b for b in old["bars"] if not bars or b[0] < bars[0][0]] + bars
-    paths.write_json(_path(paths.INTRADAY_DIR, symbol),
-                     {"v": CACHE, "at": now, "full_at": now if full else old["full_at"], "skew": skew, "bars": bars})
-    return bars
+    new = {"v": CACHE, "at": now, "full_at": now if full else old["full_at"], "faults": faults, "bars": bars}
+    paths.write_json(_path(paths.INTRADAY_DIR, symbol), new)
+    return new
 
 
 def weekly(symbol, now=None):
@@ -383,7 +415,9 @@ def weekly(symbol, now=None):
     try:
         bars = to_weekly(_fetch(symbol, "1wk", span))
         if group_of(symbol) != "exotic":
-            bars = repair(clean(bars)[0], to_days(_fetch(symbol, "1d", span)), by_week(intraday(symbol, now)))
+            days, hours = to_days(_fetch(symbol, "1d", span)), _intraday(symbol, now)
+            four = hours["bars"] if full else hours["bars"][-600:]        # 20 weeks are plenty for the last 3 months
+            bars = repair(clean(bars)[0], days, by_week(four), hours["faults"][1])
         if not full:
             keep = {b["week"]: b for b in old["bars"]}
             keep.update({b["week"]: b for b in bars[1:]})      # the first may be cut short

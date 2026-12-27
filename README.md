@@ -1,25 +1,33 @@
 # KKBlue
 
-A desktop app for weekly FX traders. It ranks currency pairs by how likely they are to reverse on
-the weekly chart, based on how often similar setups turned back since 2001. English and 中文.
-Up to version 2 it was called FX Streak Scanner.
+A desktop app for weekly FX traders. It finds the pairs that closed three or more weeks in a row in
+one direction, and sorts them by how much a trade back to the 0.236 Fibonacci level would pay for its
+risk. English and 中文. Up to version 2 it was called FX Streak Scanner.
 
 > ⬇️ **Download:** [latest release](https://github.com/robinkelvin/kkblue/releases/latest)
 > — one installer, nothing else to set up. &nbsp; 📄 **Guide (PDF):**
 > [docs/KKBlue-Install-Guide.pdf](docs/KKBlue-Install-Guide.pdf)
 
-- **This week**: a numbered list, best reversal chance first, with the reasons for each rating.
+- **This week**: the pairs that meet the rule, the most room to the target first, then crosses far from
+  their 20-week average. Each shows how likely its target is, what luck alone would do, and its reasons.
 - **Chart**: weekly, daily and 4-hour candles that zoom and scroll like TradingView, with the 20-week
-  average, support and resistance.
+  average, support and resistance. A bracket marks the weeks that count.
 - **Drawing tools**: Fibonacci retracement, trend line, ray, horizontal line, rectangle and ruler.
 - **Trade plan**: drag the entry, stop and target on the chart, or right-click a price. Lots, money at
   risk and reward to risk follow as you drag.
 - **TradingView button**: opens the same pair and timeframe on your own TradingView account.
 - **All pairs**: 113 pairs, searchable and sortable.
 - **Journal**: save a plan and the app checks daily highs and lows to record the result.
-- **Evidence**: the track record behind every label, recalculated on each scan.
-- **Free**: Yahoo Finance prices, checked against each other for errors. No key, no account. Your data
-  stays on your computer.
+- **Evidence**: what the rule did on past prices, year by year, including where it lost.
+- **News**: this week's economic calendar and the latest headlines from seven central banks and three FX news
+  sites. If you connect an AI, it reads every headline once (impact, which currencies it pushes up or down) and
+  writes a short brief for each pair you open: the lean of both currencies, the event risk, and its sources. Each
+  pair's news sits in a tab beside the trade plan. The AI's readings are its judgement, not tested on past prices.
+- **AI**: connect the AI you already have: a free key (Gemini, Groq, OpenRouter), your subscription through its
+  own program (Claude Code, Gemini CLI, Codex), a model on your computer (Ollama, LM Studio), or a paid key.
+  The AI is optional; everything else works without it.
+- **Free**: Yahoo Finance prices, corrected until they match a broker's chart closely: a weekly close is
+  usually about 3 pips off. No key, no account. Your data stays on your computer.
 
 ---
 
@@ -81,19 +89,23 @@ the old **FX Streak Scanner.app** once **KKBlue.app** is in Applications. Your s
 
 ## How it decides
 
-**Stretch** is the distance between the last weekly close and the 20-week average, measured in
-ATR (one normal week's range). Only closed weeks count. A week closes on Friday at 22:00 UTC.
+Only closed weeks count. A week closes on Friday at 22:00 UTC.
 
-| Rating | Rule | Turned back after 4 weeks |
+| List | Rule | On past prices |
 |---|---|---|
-| High | Cross 2.5+ ATR out, or 2+ ATR out with a 3+ week streak | 59% |
-| Medium | Any other cross 2+ ATR out | 56% |
-| Low | USD major 1.5+ ATR out, or cross 1.5 to 2 ATR out | 52% |
-| Streak only | 3+ weeks one way, still near the average | 51%, a coin flip |
-| Exotics | No rating | Betting on reversals lost money |
+| Meets the rule | 3+ weeks in a row one way. The target is the 0.236 level of that run, the stop half an ATR beyond its end. | Reward to risk 0.75 or more: 53% won, +0.08R a trade. Less: 72% won, but −0.03R a trade. |
+| Far from average | Cross 2+ ATR from its 20-week average, without such a run | 56% had turned back after 4 weeks |
+| No signal | Everything else | A coin flip |
+| Exotics | Never listed as a signal | Betting on reversals lost money |
 
-Version 2 ranked streaks with a 0 to 100 reversal score. Testing showed that score predicted
-nothing, so it is gone. Method, numbers and reasons for doubt: [docs/RESEARCH.md](docs/RESEARCH.md).
+The percentage beside a signal is how likely price is to touch the target within four weeks of the weekly close.
+The number under it is luck: a target just as far away, in any week, betting either way. White means the signal
+beats luck by 3 points or more, grey means it does not. On years it had not seen, the percentage was about 1 point
+off on average. It is not a win rate, because the target also has to come before the stop.
+
+ATR is one normal week's range, and 1R is what a trade loses at its stop. All signals of the rule together
+broke even, and the better half could still be luck. Method, numbers, reasons for doubt and how exact the
+prices are: [docs/RESEARCH.md](docs/RESEARCH.md).
 
 > **Chinese yuan:** we use the **onshore CNY** (USD/CNY, EUR/CNY, CNY/JPY, …). The offshore
 > **CNH** has no free weekly data on Yahoo, but onshore CNY tracks it within ~0.3%.
@@ -119,8 +131,14 @@ Changes to `pairs` and `doji_body_pct` count from the next refresh, the others a
 
 ## Safety and privacy
 
-- The app talks to Yahoo Finance for prices and to GitHub for updates, nothing else. No account, no
+- The app talks to Yahoo Finance for prices, to GitHub for updates, and for news to ForexFactory's calendar
+  export and the RSS feeds of the central banks and FX news sites listed in `app/news.py`. No account, no
   tracking. Plans, drawings and settings stay in the per-user folder.
+- Only if you connect an AI, the app also sends it text it put together itself: headlines and the calendar,
+  never your journal, plans or account size. API keys stay in `ai.json` in the per-user folder, readable only by
+  you, and are never shown in the window, the log or an error. A key is only sent over an encrypted connection
+  (or to a model on this computer), and redirects are not followed. Subscription programs run in an empty folder;
+  Claude Code gets no tools and Gemini CLI may only read.
 - The window gets its data from a small server inside the app. It listens on this computer only and
   answers nobody who does not have the key it makes up at each start.
 - An update is only opened if its size and SHA-256 checksum match what GitHub lists for the release.
@@ -185,12 +203,14 @@ touching your settings.
 kkblue/
 ├─ app/                 ← CODE (bundled into the app / replaced on update)
 │  ├─ desktop.py        Native-window entry (pywebview) — the packaged app runs this.
-│  ├─ market.py         Prices: download, cross-check and repair, day and week boundaries, cache.
-│  ├─ chart.py          Candles for the chart, from the same repaired prices.
-│  ├─ engine.py         The model: indicators, evidence, currency strength. No I/O.
+│  ├─ market.py         Prices: download, correct, day and week boundaries, cache.
+│  ├─ chart.py          Candles for the chart, from the same corrected prices.
+│  ├─ engine.py         The model: indicators, the rule, evidence, currency strength. No I/O.
 │  ├─ scanner.py        Runs a scan and writes prices/scan.json. Runnable alone.
 │  ├─ journal.py        Saved plans and how they ended.
 │  ├─ drawings.py       Saved drawings.
+│  ├─ news.py           Calendar and headlines, the AI's reading of each headline, and the brief of a pair.
+│  ├─ ai.py             The AI channels: keys, local models and the user's own subscription programs.
 │  ├─ server.py         Local server (127.0.0.1 only) and background scans.
 │  ├─ ui/               The interface: plain HTML, CSS and JavaScript.
 │  ├─ selfupdate.py     Checks GitHub, verifies and launches the new installer (in-app update).
@@ -199,6 +219,7 @@ kkblue/
 │  └─ version.txt       App version (bump before each release).
 ├─ tests/               ← Rules, security, bad days, speed, the real window, the finished app.
 ├─ docs/RESEARCH.md     ← What was tested and what it showed.
+├─ docs/DESIGN.md       ← How the app looks, reads and moves: colours, type, components, words.
 ├─ packaging/           ← PyInstaller spec, and the packages with their checksums.
 ├─ windows/installer.iss← Inno Setup script (wraps the Windows build into the installer).
 ├─ .github/workflows/   ← CI: tests, installers, code scan, releases.

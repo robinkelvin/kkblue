@@ -8,12 +8,19 @@
   GET  /api/drawings         lines drawn on the charts, per pair
   GET  /api/settings         account size, risk, language
   GET  /api/update-check     is there a newer release?
+  GET  /api/news             calendar, news and the AI's reading of them
+  GET  /api/ai               the AI channels and which one is in use (never a key)
   POST /api/scan             start a scan (returns at once; poll status)
   POST /api/journal          add | close | delete
   POST /api/drawings         replace the drawings of one pair
   POST /api/settings         save settings
   POST /api/log              a line for app.log: errors in the page, and when it was ready
   POST /api/update-apply     download and open the new installer
+  POST /api/news             fetch the news again and let the AI read it
+  POST /api/brief            the news brief of one pair: kept, or written now (poll until it is not running)
+  POST /api/ai               save | use | forget a channel
+  POST /api/ai-test          ask a channel a short question
+  POST /api/ai-models        the models a channel offers
 
 Every /api request must carry the key that was made up when the app started. Only the app's
 own window gets it, so no web page, other program or other user of this computer can ask.
@@ -32,9 +39,11 @@ import threading
 import time
 import urllib.parse
 
+import ai
 import chart
 import drawings
 import journal
+import news
 import paths
 import scanner
 
@@ -88,6 +97,7 @@ def scan_loop(max_age_hours):
     not_before = 0
     while True:
         try:
+            news.tick()                                               # on its own thread, when it is due
             snap = paths.read_json(paths.SNAPSHOT_PATH, None)
             if scanner.is_due(snap, dt.datetime.now(dt.timezone.utc), max_age_hours) and time.monotonic() >= not_before:
                 run_scan()
@@ -181,6 +191,8 @@ READ = {
     "/api/drawings": drawings.load,
     "/api/settings": settings,
     "/api/update-check": lambda: update("check"),
+    "/api/ai": ai.view,
+    "/api/news": news.view,
 }
 WRITE = {
     "/api/scan": lambda body: start_scan() or {"ok": True},
@@ -189,7 +201,24 @@ WRITE = {
     "/api/settings": settings,
     "/api/log": note,
     "/api/update-apply": lambda body: update("install"),
+    "/api/ai": ai.change,
+    "/api/news": lambda body: news.start(),
+    "/api/brief": lambda body: brief(body),
+    "/api/ai-test": lambda body: ai.test(channel(body)),
+    "/api/ai-models": lambda body: ai.models(channel(body)),
 }
+
+
+def brief(body):
+    symbol = known(body.get("symbol"))
+    name = next(p["name"] for p in scanner.load_config()["pairs"] if p["symbol"] == symbol)
+    return news.brief(symbol, name, body.get("force") is True)
+
+
+def channel(body):
+    if body.get("channel") not in ai.CHANNELS:
+        raise NotFound("unknown channel")
+    return body["channel"]
 
 
 def refuse(constant):
@@ -293,7 +322,7 @@ def start_background(preferred_port=None):
 
 def leave():
     """Quit at once, even in the middle of a scan, but not while one of the user's own files is being saved."""
-    for lock in (_settings_lock, journal.lock, drawings.lock):
+    for lock in (_settings_lock, journal.lock, drawings.lock, ai._lock):
         lock.acquire(timeout=3)
     os._exit(0)
 

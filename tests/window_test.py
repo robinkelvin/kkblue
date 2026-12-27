@@ -63,6 +63,12 @@ window.T = {
   /* a point on the straight line between two spots that no line of the plan is close to */
   free([ax, ay], [bx, by]) { const own = ["entry", "stop", "target"].map(k => box().top + graph.yOf(+drafts[sel][k]));
     for (let k = 30; k < 70; k++) { const x = ax + (bx - ax) * k / 100, y = ay + (by - ay) * k / 100; if (own.every(v => Math.abs(v - y) > 12)) return [x, y]; } },
+  /* how much of a light line there is right under a falling run, or over a rising one, from its first candle to its last */
+  bracket() { const p = cur(), r = T.rows(), z = r.findIndex(x => x[0] === p.week), leg = r.slice(z - p.run + 1, z + 1), up = p.dir > 0, k = devicePixelRatio, left = Math.round(T.X(z - p.run + 1) * k), wide = Math.round(T.X(z) * k) - left;
+    const edge = graph.yOf(up ? Math.max(...leg.map(x => x[2])) : Math.min(...leg.map(x => x[3]))); let best = 0;
+    for (const c of host.querySelectorAll("canvas")) for (let y = 3 * k; y < 16 * k; y++) { const line = c.getContext("2d").getImageData(left, Math.round(edge * k + (up ? -y : y)), wide, 1).data; let n = 0;
+      for (let i = 0; i < line.length; i += 4) n += line[i] > 100 && line[i] === line[i + 1] && line[i] === line[i + 2]; best = Math.max(best, n / wide); }
+    return +best.toFixed(2); },
 };
 return 1;"""
 
@@ -192,6 +198,18 @@ else:
         return rep.pixelsWide(), rep.pixelsHigh(), lambda x, y: tuple(data[y * line + x * size:][:3])
 
 
+def settled(code, seconds=5):
+    """What code returns once it has stopped changing: the chart redraws a moment after its box changes size."""
+    was, end = js(code), time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(.25)
+        now = js(code)
+        if now == was:
+            return now
+        was = now
+    return was
+
+
 def click(x, y, right=False):
     for kind in ("move", "down", "up"):
         mouse(kind, x, y, right)
@@ -254,12 +272,20 @@ def use():
     inside, screen = frame()
     check("the whole window is on the screen", all(a >= b - 1 for a, b in zip(inside[:2], screen[:2])) and all(a <= b + 1 for a, b in zip(inside[2:], screen[2:])), inside, screen,
           js("return [innerWidth, innerHeight, devicePixelRatio]"))
-    first = js("return [document.querySelector('h1').innerText, document.querySelector('.group.high .pair span:nth-child(2)').firstChild.data, document.querySelectorAll('.pair').length, cur().name]")
+    first = js("return [document.querySelector('h1').innerText, document.querySelector('.group.rule .pair span:nth-child(2)').firstChild.data, document.querySelectorAll('.pair').length, cur().name]")
     check("the list says which pair to check first", first[1] in first[0] and first[1] == first[3], first)
+    odds = js("""return [...document.querySelectorAll('.pair')].map(b => { const p = S.pairs.find(x => x.symbol === b.dataset.p), e = b.querySelector('.end'), s = e.innerText;
+      return [p.name, s, likely(p) ? s.includes(pct(p.odds)) && s.includes(pct(p.luck)) && (getComputedStyle(e.firstChild).color === getComputedStyle(document.body).color) === better(p) : !s.includes('%')]; })""")
+    check("every open signal shows its probability beside that of luck, and only a better one stands out", all(x[2] for x in odds) and any("%" in x[1] for x in odds), odds)
     painted = js("""const c = graph.chart.takeScreenshot(), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, n = { up: 0, down: 0 };
       for (let i = 0; i < d.length; i += 4) { if (d[i] === 8 && d[i + 1] === 153) n.up++; if (d[i] === 242 && d[i + 1] === 54) n.down++; } return n""")
     check("candles are painted", min(painted.values()) > 200, painted)
     until("return !st.scanning")
+    try:
+        until("return T.bracket() > .95")
+    except TimeoutError:
+        pass
+    check("a bracket marks the weeks that count", js("return T.bracket() > .95"), js("return [cur().name, cur().dir * cur().run, T.bracket()]"))
     check("a pair without prices does not stop the others, and is named", js("return S.pairs.length > 100 && S.errors.length === 1 && document.querySelector('#status').textContent.endsWith('No prices for ' + S.errors[0].name)"),
           js("return [S.pairs.length, S.errors, document.querySelector('#status').textContent]"))
     check("nothing is cut off", js("return document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.bar, .pens, .dock, .pane')].every(e => { const r = e.getBoundingClientRect(); return r.width > 20 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1 })"),
@@ -273,13 +299,13 @@ def use():
     check("the longest price fits into its box, however wide the window is", not cut, cut)
 
     # Fibonacci, with its shortcut and two clicks near a high and a low
-    (hi, top), (lo, low) = js("return T.ends()")
-    a, b = js(f"return [T.spot({hi}, {top}), T.spot({lo}, {low})]")
     key("f", alt=True)
+    (hi, top), (lo, low) = js("return T.ends()")
+    a, b = settled(f"return [T.spot({hi}, {top}), T.spot({lo}, {low})]")      # the chart takes a moment to follow the width test above
     check("Alt+F picks up the Fibonacci tool", js("return graph.ink.pen") == "fib" and js("return document.querySelector('[data-pen=fib]').getAttribute('aria-pressed')") == "true")
     click(a[0], a[1] - 5), click(b[0], b[1] + 5)
     got, times = items(), js(f"return [T.rows()[{hi}][0], T.rows()[{lo}][0]].map(d => Date.parse(d + 'T00:00Z') / 1000)")
-    check("it sticks to the exact high and low", got == [{"kind": "fib", "at": [[times[0], top], [times[1], low]]}], got)
+    check("it sticks to the exact high and low", got == [{"kind": "fib", "at": [[times[0], top], [times[1], low]]}], got, "wanted", [[times[0], top], [times[1], low]], a, b)
     level = low + (top - low) * .618
     x, y = js(f"return [(T.spot({hi}, {top})[0] + T.spot({lo}, {low})[0]) / 2, T.spot({lo}, {level})[1]]")
     click(x, y, right=True)
@@ -353,15 +379,37 @@ def use():
         check(f"timeframe {f}", js("return T.rows().length") > 300 and items() == kept, js("return T.rows().length"), "candles")
     for language in ("zh", "en"):
         press("#lang")
-        for v in ("pairs", "journal", "evidence", "week"):
+        for v in ("pairs", "journal", "evidence", "news", "ai", "week"):
             press(f"[data-v={v}]")
             time.sleep(.1)
+            if v == "news":
+                until("return !!N && N.items?.length > 0 && document.querySelectorAll('.stream li').length > 0")
+                check(f"the news page shows the calendar and the headlines in {language}", js("return document.querySelectorAll('#main table tbody tr').length >= 3 && document.querySelectorAll('.stream li').length >= 20 && [...document.querySelectorAll('.stream a')].every(a => a.target === '_blank' && /^https:/.test(a.href))"))
+            if v == "ai":
+                until("return document.querySelectorAll('.chan').length === 12")
+                js("if (chan !== 'custom') document.querySelector('[data-chan=custom]').click()")
+                until("return !!document.querySelector('#ai-model')")
+                check(f"the AI form shows its fields in {language}", js("return ['#ai-key', '#ai-base', '#ai-model', '[data-ai=save]'].every(s => document.querySelector(s))"))
             words, inside, fits = js("return document.body.innerText"), js("return document.querySelector('#main').innerText.length"), js("return document.documentElement.scrollWidth <= innerWidth && document.documentElement.lang.slice(0, 2)")
             bad = [x for x in ("undefined", "NaN", "null", "{a}", "{b}", "[object") if x in words]
             check(f"{v} in {language}", fits == language and not bad and inside > 60, bad or f"{inside} letters")
         if language == "zh":
             time.sleep(.4)
             sketch("2-chinese")
+
+    # The pair's news, in the tab beside the plan
+    press("[data-v=week]")
+    js("pick(S.pairs.find(p => p.symbol.includes('JPY')).symbol)")
+    until("return !!document.querySelector('[data-dock=news]')")
+    press("[data-dock=news]")
+    shown_news = js("return [getComputedStyle(document.querySelector('#pnews')).display !== 'none', document.querySelectorAll('#pnews .nlist li').length, getComputedStyle(document.querySelector('#f-entry')).display === 'none' || !document.querySelector('#f-entry').offsetParent]")
+    tidy = "const t = document.querySelector('.dtabs'), b = t.getBoundingClientRect(); return t.scrollHeight <= b.height + 1 && [...document.querySelector('.dock').children].every(c => c === t || !c.offsetParent || c.getBoundingClientRect().top >= b.bottom - 1)"
+    tidy_news = js(tidy)
+    press("[data-dock=plan]")
+    tidy_plan = js(tidy)
+    check("the tabs keep their height and nothing slides over them", tidy_news and tidy_plan, tidy_news, tidy_plan)
+    back = js("return getComputedStyle(document.querySelector('#pnews')).display === 'none' && !!document.querySelector('#f-entry').offsetParent")
+    check("the 消息 tab shows the pair's headlines in place of the plan, and gives the plan back", shown_news[0] and shown_news[1] > 0 and shown_news[2] and back, shown_news, back)
 
     # The page keeps asking for news. Its answer may come between pressing and releasing the mouse, and that must not cost the click
     selfupdate.install = lambda: time.sleep(1) or {"ok": True, "quit": False}
@@ -378,20 +426,31 @@ def use():
     js("upd = null; shell()")
 
     # What rarely happens: nothing may stop the page, and no text may be missing
-    bad = js(r"""const copy = o => JSON.parse(JSON.stringify(o)), was = { S, J, st, upd, LANG, view }, bad = [];
-      const trade = (status, r) => ({ id: status, symbol: "EURUSD=X", name: "EUR/USD", side: 1, entry: 1.1, stop: 1.09, target: 1.12, lots: .1, note: "n", why: "high", opened: "2026-12-01", status, closed: r == null ? null : "2026-12-10", exit: r == null ? null : 1.1, r });
+    bad = js(r"""const copy = o => JSON.parse(JSON.stringify(o)), was = { S, J, st, upd, LANG, view, N }, bad = [];
+      const brief = { base_lean: "bullish", quote_lean: "neutral", pair_lean: "unclear", summary_en: "Mixed.", summary_zh: "多空交织。", event_risk_en: "", event_risk_zh: "周二议息。", sources: ["nope"], at: 1798380000, channel: "claude_cli" };
+      const read = items => (items || []).map((x, i) => ({ ...x, ai: { impact: ["high", "medium", "low"][i % 3], moves: i % 2 ? { USD: 1, JPY: -1, NZD: -1 } : { GBP: 1, EUR: -1 }, why_en: "Because.", why_zh: "因为。" } }));
+      const trade = (status, r) => ({ id: status, symbol: "EURUSD=X", name: "EUR/USD", side: 1, entry: 1.1, stop: 1.09, target: 1.12, lots: .1, note: "n", why: "rule", opened: "2026-12-01", status, closed: r == null ? null : "2026-12-10", exit: r == null ? null : 1.1, r });
       const states = {
         "first scan": () => { S = null; st.scanning = true; }, "first scan, offline": () => { S = null; st.error = "offline"; }, scanning: () => { st.scanning = true; }, limited: () => { st.error = "limited"; }, failed: () => { st.error = "<b>x</b>"; },
         "nine pairs missing": () => { S.errors = S.pairs.slice(0, 9); }, "no rates": () => { S.usd = { USD: 1 }; }, "old prices": () => S.pairs.forEach(p => { p.late = true; p.noisy = 3; p.run = p.dir = 0; }),
-        "nothing to do": () => S.pairs.forEach(p => { p.list = "quiet"; }), "one medium": () => S.pairs.forEach((p, i) => { p.list = i ? "streak" : "medium"; }), "one theme": () => { S.theme = { ccy: "JPY", side: "sell", count: 5, of: 6 }; },
-        "no evidence": () => Object.values(S.evidence.rows).forEach(r => { r.win = r.net = r.t = null; }), trades: () => { J = [trade("open", null), trade("target", 2), trade("stopped", -1), trade("manual", 0)]; },
+        "nothing to do": () => S.pairs.forEach(p => { p.list = "quiet"; }), "only one far out": () => S.pairs.forEach((p, i) => { p.list = i ? "quiet" : "far"; }),
+        "all signals over": () => by("rule").forEach((p, i) => { p.over = i % 2 ? "goal" : "stop"; }), "enough room": () => by("rule").forEach(p => { p.over = null; p.ratio = 1.2; }), "all of them halfway back": () => by("far").forEach(p => { p.over = "half"; }), "better than luck": () => LISTS.flatMap(by).forEach(p => { p.over = null; Object.assign(p, { odds: .71, luck: .6, won: .5 }); }), "no probability": () => S.pairs.forEach(p => { delete p.odds; }), "one theme": () => { S.theme = { ccy: "JPY", side: "sell", count: 5, of: 6 }; },
+        "no evidence": () => { Object.values(S.evidence.rows).forEach(r => { r.win = r.net = r.t = null; }); S.evidence.buckets.forEach(b => { b.win = b.mean = null; }); S.evidence.eras.forEach(x => { x.far = null; }); }, trades: () => { J = [trade("open", null), trade("target", 2), trade("stopped", -1), trade("manual", 0)]; },
         update: () => { upd = { update_available: true, latest: "9.9.9" }; }, "no update": () => { upd = { update_available: false, current: "9.9.8" }; },
+        "news read": () => { N = { ...copy(was.N), items: read(was.N.items), ai: "gemini_cli" }; dock = "news"; }, "news read, no calendar": () => { N = { items: read(was.N.items), ai: "claude_cli" }; dock = "news"; },
+        "news failed": () => { N = { error: "offline", failed: ["ForexFactory", "FXStreet"], ai: "groq", items: [], calendar: [] }; dock = "news"; }, "news being read": () => { N = { running: true, step: "ai", ai: "groq" }; dock = "news"; },
+        "no news, no AI": () => { N = { items: [], calendar: [], ai: null }; dock = "news"; },
+        "a brief": () => { N = { ...copy(was.N), items: read(was.N.items), ai: "gemini_cli" }; dock = "news"; B[sel] = { brief: brief }; },
+        "a brief being written": () => { N = { ...copy(was.N), ai: "gemini_cli" }; dock = "news"; B[sel] = { brief: null, running: true }; },
+        "an old brief being rewritten": () => { N = { ...copy(was.N), ai: "gemini_cli" }; dock = "news"; B[sel] = { brief: { ...brief, summary_zh: "" }, running: true }; },
+        "a brief that failed": () => { N = { ...copy(was.N), ai: "groq" }; dock = "news"; B[sel] = { brief: null, error: "429: quota used up" }; },
+        "nothing to brief": () => { N = { ...copy(was.N), ai: "groq" }; dock = "news"; B[sel] = { brief: null, empty: true }; }, "only high news": () => { N = { ...copy(was.N), items: read(was.N.items) }; nTop = true; nCcy = "JPY"; },
       };
-      for (const [name, change] of Object.entries(states)) for (LANG of ["en", "zh"]) for (view of ["week", "pairs", "journal", "evidence"]) {
-        S = copy(was.S); J = []; upd = null; st = { ...was.st, scanning: false, error: null }; change();
+      for (const [name, change] of Object.entries(states)) for (LANG of ["en", "zh"]) for (view of ["week", "pairs", "journal", "evidence", "news"]) {
+        S = copy(was.S); J = []; upd = null; N = copy(was.N); dock = "plan"; nTop = false; nCcy = "all"; for (const k in B) delete B[k]; st = { ...was.st, scanning: false, error: null }; change();
         try { render(); const odd = /undefined|NaN|null|Infinity|\{\w\}|\[object|&#/.exec(document.body.innerText); if (odd) bad.push([name, LANG, view, odd[0]]); } catch (e) { bad.push([name, LANG, view, String(e)]); }
       }
-      ({ S, J, st, upd, LANG, view } = was); render(); return bad""")
+      ({ S, J, st, upd, LANG, view, N } = was); dock = "plan"; nTop = false; nCcy = "all"; render(); return bad""")
     check("nothing that rarely happens stops the page", not bad, bad)
     said = js("const rate = S.usd.JPY, mine = cfg.currency; cfg.currency = 'JPY'; delete S.usd.JPY; sized(); const said = $('#out').innerText; S.usd.JPY = rate; cfg.currency = mine; sized(); return said")
     check("without an exchange rate it does not guess the lots", "JPY" in said and not any(c.isdigit() for c in said), said)

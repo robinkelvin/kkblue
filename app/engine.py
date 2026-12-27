@@ -1,8 +1,9 @@
 """The model. Pure functions on weekly bars: no network, no files, no clock.
 
-Idea being measured: how far is price from its 20-week average, in units of a
-normal week's range (ATR)? We call that "stretch". See docs/RESEARCH.md for why
-this replaced the old 0-100 reversal score.
+Two things are looked for. The trader's rule: three or more closed weeks one way, then a trade
+back to the 0.236 Fibonacci level of that run. And crosses far from their 20-week average, in
+units of a normal week's range (ATR); we call that distance "stretch". docs/RESEARCH.md has the
+tests, also of the settings below.
 """
 
 import collections
@@ -11,8 +12,11 @@ import sys
 
 EMA_WEEKS, ATR_WEEKS, RSI_WEEKS = 20, 14, 14
 WARMUP = 60                 # weeks before indicators are trusted
-FAR, STRETCHED, NEAR, CALM = 2.5, 2.0, 1.5, 1.0
 STREAK = 3                  # weeks in a row
+FIB = 0.236                 # the trader's target
+PAD = 0.5                   # the stop, in ATR beyond the end of the run
+ROOM = 0.75                 # reward to risk that leaves enough room to the target
+FAR, CALM = 2.0, 1.0        # ATR from the average
 ERAS = (("2001", "2008"), ("2008", "2014"), ("2014", "2020"), ("2020", "9999"))
 HOLD = 4                    # weeks
 BUCKETS = ((0, 1), (1, 1.5), (1.5, 2), (2, 2.5), (2.5, 99))
@@ -74,45 +78,107 @@ def swing_levels(bars, price, width=2):
     return max(below, default=None), min(above, default=None)
 
 
-def rating(group, size, run):
-    """How likely a pushed-out pair is to turn back. `run` counts weeks in the
-    direction of the stretch. Order of the ratings is what the app ranks by."""
-    if group == "exotic" or size < NEAR:
+def setup(bars, f, forming=None):
+    """The trader's rule at the last close, or None without a run. goal is the 0.236 level of the
+    run, wick to wick, and edge the end of it. ratio is reward to risk from the close to the goal
+    with the stop PAD beyond the edge; the list is sorted by it. over: price has reached the "goal"
+    or the "stop" by now, forming being this week's candle. Nothing is left of such a signal."""
+    if f["run"] < STREAK:
         return None
-    if group == "cross" and (size >= FAR or (size >= STRETCHED and run >= STREAK)):
-        return "high"
-    return "medium" if group == "cross" and size >= STRETCHED else "low"
+    leg, side, price = bars[-f["run"]:], -f["dir"], bars[-1]["c"]
+    hi, lo = max(b["h"] for b in leg), min(b["l"] for b in leg)
+    edge, goal = (lo, lo + (hi - lo) * FIB) if side > 0 else (hi, hi - (hi - lo) * FIB)
+    stop, over = edge - side * PAD * f["atr"], None
+    best, worst = ((forming["h"], forming["l"]) if side > 0 else (forming["l"], forming["h"])) if forming else (price, price)
+    if side * (price - goal) >= 0 or side * (best - goal) >= 0:
+        over = "goal"
+    elif side * (worst - stop) <= 0:
+        over = "stop"
+    return {"side": side, "edge": edge, "goal": goal, "over": over, "ratio": side * (goal - price) / (side * (price - stop))}
+
+
+def far(group, stretch):
+    """Crosses this far from their average have turned back more often than not, dollar pairs have not."""
+    return group == "cross" and abs(stretch) >= FAR
+
+
+def halfway(bars, f, forming=None):
+    """The page's plan for a pair that is only far out: halfway back to the average, with the stop PAD beyond
+    the last three weeks. Distance to that target in ATR, reward to risk, and whether price has been there by now."""
+    side, d, leg, price = -1 if f["stretch"] > 0 else 1, abs(f["stretch"]) / 2, bars[-STREAK:], bars[-1]["c"]
+    edge = min(b["l"] for b in leg) if side > 0 else max(b["h"] for b in leg)
+    best = price if not forming else forming["h"] if side > 0 else forming["l"]
+    return d, d / (side * (price - edge) / f["atr"] + PAD), side * (best - price) >= d * f["atr"]
+
+
+def _ramp(x, a, b):
+    return min(max((x - a) / (b - a), 0), 1)
+
+
+def _shift(p, by):
+    """p with its log-odds moved by this much"""
+    return p / (p + (1 - p) * math.exp(-by))
+
+
+def odds(d, ratio, out):
+    """How likely price is to touch a target d ATR away within HOLD weeks of the weekly close. luck: at random, in any
+    week and either way, which depends on the distance alone. odds: after a signal. It beats luck when there is room to
+    the target, or when price is far out: out is the distance from the average, in ATR, in the direction of the run.
+    won: the target comes before the stop. The numbers were fitted to the signals up to 2026, see docs/RESEARCH.md."""
+    luck, room = math.exp(-d * (.72 + .17 * d)), _ramp(ratio, .6, 1)
+    return {"odds": round(_shift(luck, .28 * room + .52 * _ramp(out, FAR, FAR + 1)), 3), "luck": round(luck, 3),
+            "won": round(_shift(1 / (1 + ratio), .22 * room - .05), 3)}
+
+
+# What the rule did on 28 pairs up to November 2026, from docs/RESEARCH.md, split at a ratio of ROOM: share that touched
+# 0.236 within HOLD weeks, the same at random, share of winners, the share needed to break even, average result per
+# trade after costs in R (once the money at risk), its t-value, that average in each of the ERAS, and all trades added
+# up at the end of each year since 2001. Not worked out on every scan like the rest: that needs daily candles, because
+# weekly ones cannot tell whether the target or the stop came first.
+RULE = {
+    "limit": ROOM,
+    "room": {"hit": .679, "luck": .584, "n": 1600, "win": .527, "need": .469, "mean": .080, "t": 2.1, "eras": (.13, .07, .04, .10),
+             "sum": (1, 2, 2, 13, 19, 22, 36, 18, 53, 54, 73, 66, 67, 71, 68, 65, 81, 74, 84, 81, 86, 76, 101, 106, 106, 128)},
+    "tight": {"hit": .824, "luck": .819, "n": 3397, "win": .715, "need": .733, "mean": -.026, "t": -1.7, "eras": (-.06, .00, -.05, -.01),
+              "sum": (1, 2, 4, 4, 8, 2, -30, -35, -33, -15, -8, -31, -30, -29, -46, -48, -57, -63, -79, -77, -86, -102, -92, -101, -81, -89)},
+}
+
+# How exact odds() is. Every one of the ERAS was judged by a formula learned from the other three: list, probabilities
+# from and to, average probability given, share that touched the target, share at random, past cases.
+CHECK = (("rule", 0, .6, .545, .569, .432, 260), ("rule", .6, .7, .661, .666, .588, 869), ("rule", .7, .8, .748, .741, .717, 1933),
+         ("rule", .8, .9, .848, .864, .841, 1274), ("rule", .9, 1, .944, .932, .942, 750),
+         ("far", 0, .4, .358, .392, .244, 283), ("far", .4, .45, .428, .418, .320, 685), ("far", .45, 1, .469, .458, .366, 574))
 
 
 # ---------------------------------------------------------------- evidence
 
-Event = collections.namedtuple("Event", "week group rating size run side streak_side week1 hold cost")
+Event = collections.namedtuple("Event", "week size run outward side hold cost")
 
 
-def events(group, bars, feats):
-    """What happened after every past week. week1 and hold are the profit, in ATR, of buying at
-    the next open and selling 1 or HOLD weeks later (None: not there yet). side is the bet
-    against the stretch and streak_side the one against the streak: 1 buys, -1 sells."""
+def events(group, bars, feats, streaks=False):
+    """What happened after every past week, or only after those that ended a streak. outward: the last
+    candle led away from the average. hold is the profit, in ATR, of buying at the next open and selling
+    HOLD weeks later (None: not there yet). side is the bet against the streak if streaks, otherwise
+    against the stretch: 1 buys, -1 sells."""
     out, n = [], len(bars)
     for t in range(WARMUP, n - 1):
         f = feats[t]
-        if not f["stretch"]:
+        if (f["run"] < STREAK) if streaks else not f["stretch"]:
             continue
-        entry, side = bars[t + 1]["o"], -1 if f["stretch"] > 0 else 1
-        week1, hold = ((bars[t + h]["c"] - entry) / f["atr"] if t + h < n else None for h in (1, HOLD))
-        out.append(Event(sys.intern(bars[t]["week"]), group,
-                         rating(group, abs(f["stretch"]), f["run"] if f["dir"] == -side else 0),
-                         abs(f["stretch"]), f["run"], side, -f["dir"], week1, hold, COST[group] * entry / f["atr"]))
+        entry = bars[t + 1]["o"]
+        out.append(Event(sys.intern(bars[t]["week"]), abs(f["stretch"]), f["run"], f["dir"] * f["stretch"] > 0,
+                         -f["dir"] if streaks else -1 if f["stretch"] > 0 else 1,
+                         (bars[t + HOLD]["c"] - entry) / f["atr"] if t + HOLD < n else None, COST[group] * entry / f["atr"]))
     return out
 
 
-def summarise(evs, side="side"):
+def summarise(evs):
     """Mean result with a t-statistic that is honest about overlap: pairs in the
     same week are one cluster, and neighbouring weeks share holding periods."""
     weeks, total, wins, n, cost = {}, 0.0, 0, 0, 0.0
     for e in evs:
         if e.hold is not None:
-            v = e.hold * getattr(e, side)
+            v = e.hold * e.side
             s = weeks.setdefault(e.week, [0.0, 0])
             s[0] += v
             s[1] += 1
@@ -129,28 +195,6 @@ def summarise(evs, side="side"):
             "net": round(mean - cost / n, 4)}
 
 
-def portfolio(evs, pick, side):
-    """Trade every picked signal for one week, 1% risk per ATR, 4% total cap."""
-    weeks = {}
-    for e in evs:
-        w = weeks.setdefault(e.week, [])
-        if pick(e):
-            w.append(e.week1 * getattr(e, side) - e.cost)
-    curve, r, cum, peak, dd = [], [], 0.0, 0.0, 0.0
-    for i, k in enumerate(sorted(weeks)):
-        x = sum(weeks[k]) * min(1.0, 4 / max(len(weeks[k]), 1))
-        cum += x
-        peak = max(peak, cum)
-        dd = min(dd, cum - peak)
-        r.append(x)
-        if i % 4 == 0:
-            curve.append([k, round(cum, 2)])
-    mean = sum(r) / len(r)
-    sd = math.sqrt(sum((x - mean) ** 2 for x in r) / len(r)) or 1
-    return {"curve": curve, "sharpe": round(mean / sd * math.sqrt(52), 2),
-            "yearly": round(mean * 52, 1), "drawdown": round(dd, 1)}
-
-
 def verdict(stat):
     """edge: profitable after costs and unlikely to be luck. Anything else is not."""
     if stat["mean"] is None:
@@ -163,28 +207,26 @@ def verdict(stat):
 
 
 def build_evidence(evs):
-    g10 = [e for e in evs if e.group != "exotic"]
-    exo = [e for e in evs if e.group == "exotic"]
-    rated = {k: [e for e in g10 if e.rating == k] for k in ("high", "medium", "low")}
-    streak = lambda xs: [e for e in xs if e.run >= STREAK]
-    rows = {k: summarise(v) for k, v in rated.items()}
-    rows.update({
-        "streak_only": summarise([e for e in streak(g10) if e.size < NEAR], side="streak_side"),
-        "streak": summarise(streak(g10), side="streak_side"),
-        "streak_exotic": summarise(streak(exo), side="streak_side"),
-        "baseline": summarise([e for e in g10 if e.size < CALM]),
-    })
+    """evs: {group: events}, those of the exotics only after streaks"""
+    main = evs["major"] + evs["cross"]
+    out = [e for e in evs["cross"] if e.size >= FAR]
+    lone = [e for e in out if e.run < STREAK]
+    rows = {
+        "both": summarise([e for e in out if e.outward and e.run >= STREAK]),
+        "far": summarise(lone),
+        "far_major": summarise([e for e in evs["major"] if e.size >= FAR and e.run < STREAK]),
+        "streak_exotic": summarise(evs["exotic"]),
+        "baseline": summarise([e for e in main if e.size < CALM]),
+    }
     for r in rows.values():
         r["verdict"] = verdict(r)
     return {
-        "from": min((e.week for e in g10), default=None),
+        "from": min((e.week for e in main), default=None),
+        "rule": RULE,
+        "check": CHECK,
         "rows": rows,
-        "eras": [{"from": a, "to": b, **{k: summarise([e for e in v if a <= e.week < b])["win"]
-                                         for k, v in rated.items()}} for a, b in ERAS],
-        "buckets": [dict(summarise([e for e in g10 if a <= e.size < b]), lo=a, hi=b)
-                    for a, b in BUCKETS],
-        "old_rule": portfolio(g10, lambda e: e.run >= STREAK, "streak_side"),
-        "new_rule": portfolio(g10, lambda e: e.rating in ("high", "medium"), "side"),
+        "eras": [{"from": a, "to": b, "far": summarise([e for e in lone if a <= e.week < b])["win"]} for a, b in ERAS],
+        "buckets": [dict(summarise([e for e in main if a <= e.size < b]), lo=a, hi=b) for a, b in BUCKETS],
     }
 
 

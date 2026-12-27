@@ -73,7 +73,7 @@ class Answers(unittest.TestCase):
 
     def test_nonsense_is_refused_and_changes_nothing(self):
         for path in server.WRITE:                                            # so that there is something to change
-            if path in ("/api/journal", "/api/drawings", "/api/settings", "/api/log"):
+            if path in ("/api/journal", "/api/drawings", "/api/settings", "/api/log", "/api/ai"):
                 before = files()
                 for body in (b"{", b"[" * 19_000, b"[1]", b'"x"', b"7", b"\xff\xfe\x00", b'{"symbol":NaN,"text":Infinity}', b'{"a":' * 3000):
                     code, _, answer = call("POST", path, body)

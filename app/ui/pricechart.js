@@ -9,6 +9,7 @@
                                   average only changes once a week (daily and 4-hour candles)
      .plan({entry, stop, target, label: {entry, stop, target}, ok, atr, pips})
      .levels([{v, name}])         support and resistance
+     .run({week, n, dir} | null)  marks the n candles in a row that end with that week
      .fit()                       back to the latest candles at the normal size
      .clear() */
 const UP = "#089981", DOWN = "#f23645", GREY = "#4a4a4a";
@@ -18,11 +19,11 @@ function priceChart(el, on) {
   const LC = LightweightCharts, font = getComputedStyle(document.body).fontFamily;
   const chart = LC.createChart(el, {
     autoSize: true,
-    layout: { background: { color: "#121212" }, textColor: "#a6a6a6", fontSize: 12, fontFamily: font },
-    grid: { vertLines: { color: "#1d1d1d" }, horzLines: { color: "#1d1d1d" } },
+    layout: { background: { color: "#0e1116" }, textColor: "#8d99a8", fontSize: 12, fontFamily: font },
+    grid: { vertLines: { color: "#161c25" }, horzLines: { color: "#161c25" } },
     crosshair: { mode: LC.CrosshairMode.Normal, vertLine: { labelBackgroundColor: GREY }, horzLine: { labelBackgroundColor: GREY } },
-    rightPriceScale: { borderColor: "#2e2e2e", scaleMargins: { top: .1, bottom: .06 } },
-    timeScale: { borderColor: "#2e2e2e", timeVisible: true, minBarSpacing: 1, tickMarkFormatter: axisDate },
+    rightPriceScale: { borderColor: "#262e3b", scaleMargins: { top: .1, bottom: .06 } },
+    timeScale: { borderColor: "#262e3b", timeVisible: true, minBarSpacing: 1, tickMarkFormatter: (v, kind) => axisDate(v, kind, !steps) },
     localization: { timeFormatter: dateText },
   });
   const avg = chart.addLineSeries({ color: "#338ced", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
@@ -30,7 +31,7 @@ function priceChart(el, on) {
   const candles = chart.addCandlestickSeries({ upColor: UP, downColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, borderVisible: false, lastValueVisible: false });
   const scale = chart.timeScale(), axis = chart.priceScale("right");
 
-  let rows = [], times = [], pip = .0001, digits = 5, steps = false, plan = null, marks = [], pills = [], hot = null, grab = null, cursor = null, auto = true, lang = LANG, redraw = () => {};
+  let rows = [], times = [], pip = .0001, digits = 5, steps = false, plan = null, marks = [], run = null, pills = [], hot = null, grab = null, cursor = null, auto = true, lang = LANG, redraw = () => {};
   const keys = () => plan ? ["stop", "target", "entry"].filter(k => plan[k] > 0) : [];
   const yOf = v => candles.priceToCoordinate(v);
   const width = () => chart.paneSize().width, height = () => chart.paneSize().height;
@@ -65,10 +66,10 @@ function priceChart(el, on) {
   function over({ context: g, mediaSize: { width: w, height: tall } }) {
     pills = []; if (!rows.length) return;
     g.font = `12px ${font}`; g.textBaseline = "middle";
-    ink.paint(g);
-    const named = [...marks.map(m => ({ ...m, back: "rgba(43,43,43,.9)", ink: "#d0d0d0" })), ...ink.prices()].map(m => ({ ...m, y: yOf(m.v) })).filter(m => m.y > 0 && m.y < tall);
+    count(g); ink.paint(g);
+    const named = [...marks.map(m => ({ ...m, back: "rgba(36,45,60,.92)", ink: "#d0d0d0" })), ...ink.prices()].map(m => ({ ...m, y: yOf(m.v) })).filter(m => m.y > 0 && m.y < tall);
     const [cx, cy] = on.corner(), low = m => m.y > cy + 5;      // under the legend, or beside it
-    for (const [list, x, top] of [[named.filter(low), 6, cy + 14], [named.filter(m => !low(m)), cx + 8, 12]]) for (const m of spread(list, top, tall - 12)) chip(g, m.name, x, m.y, m.back, m.ink);
+    for (const [list, x, top] of [[named.filter(low), 6, cy + 14], [named.filter(m => !low(m)), cx + 8, 12]]) for (const m of spread(list, top, tall - 12)) if (x + g.measureText(m.name).width + 16 < w) chip(g, m.name, x, m.y, m.back, m.ink);
     const x = Math.min(w, Math.max(0, nowX())), spots = places();
     for (const k of keys()) {
       const y = yOf(plan[k]); if (y == null || y < 0 || y > tall) continue;
@@ -79,8 +80,16 @@ function priceChart(el, on) {
     for (const p of spots) if (plan?.[p.k]) pills.push({ ...p, x: chip(g, p.off + plan.label[p.k], -6, p.y, PLAN[p.k], "#fff", w) });
     if (cursor && plan?.ok && !grab && !ink.pen && !pills.some(p => Math.abs(p.y - cursor.y) < 24)) {      // how far the cursor is from the entry
       const v = candles.coordinateToPrice(cursor.y), d = Math.round((v - plan.entry) / pip);
-      chip(g, `${d > 0 ? "+" : d < 0 ? "−" : ""}${Math.abs(d).toLocaleString("en-US")} ${plan.pips} · ${(Math.abs(v - plan.entry) / plan.atr).toFixed(1)} ATR`, -6, cursor.y, "rgba(43,43,43,.95)", "#efefef", w);
+      chip(g, `${d > 0 ? "+" : d < 0 ? "−" : ""}${Math.abs(d).toLocaleString("en-US")} ${plan.pips} · ${(Math.abs(v - plan.entry) / plan.atr).toFixed(1)} ATR`, -6, cursor.y, "rgba(36,45,60,.96)", "#e8edf3", w);
     }
+  }
+  /* A bracket under a falling run or over a rising one: these are the candles that count, and how many. */
+  function count(g) {
+    const z = run ? rows.findIndex(r => r[0] === run.week) : -1, leg = z < 0 ? [] : rows.slice(Math.max(0, z - run.n + 1), z + 1); if (!leg.length) return;
+    const up = run.dir > 0, y = Math.round(yOf(up ? Math.max(...leg.map(r => r[2])) : Math.min(...leg.map(r => r[3])))) + (up ? -8.5 : 8.5), half = scale.options().barSpacing / 2 - 1;
+    const a = Math.round(scale.logicalToCoordinate(z - leg.length + 1) - half) + .5, b = Math.round(scale.logicalToCoordinate(z) + half) + .5, foot = y + (up ? 4 : -4);
+    g.strokeStyle = g.fillStyle = "#d0d0d0"; g.lineWidth = 1; g.beginPath(); g.moveTo(a, foot); g.lineTo(a, y); g.lineTo(b, y); g.lineTo(b, foot); g.stroke();
+    g.textAlign = "center"; g.fillText(run.n, (a + b) / 2, y + (up ? -9 : 10)); g.textAlign = "start";
   }
   /* A label; a negative x counts from the right edge. Returns its left side. */
   function chip(g, text, x, y, back, ink, w) {
@@ -99,7 +108,7 @@ function priceChart(el, on) {
   const box = (g, x, y, w, h, r) => g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h);
   const pane = (order, paint) => ({ zOrder: () => order, renderer: () => ({ draw: target => target.useMediaCoordinateSpace(paint) }) });
   const views = [pane("bottom", under), pane("top", over)];
-  const backs = { 0: "#2b2b2b", 1: "#2b2b2b", last: "", ...PLAN }, rising = () => !(rows.at(-1)?.[4] < rows.at(-1)?.[1]);
+  const backs = { 0: "#243041", 1: "#243041", last: "", ...PLAN }, rising = () => !(rows.at(-1)?.[4] < rows.at(-1)?.[1]);
   const tags = Object.keys(backs).map(k => { const mine = () => places().find(p => p.k == k); return { coordinate: () => -999, fixedCoordinate: () => mine()?.y, visible: () => !!mine(), text: () => mine()?.v.toFixed(digits) || "", textColor: () => "#fff", backColor: () => backs[k] || (rising() ? UP : DOWN) }; });
 
   candles.attachPrimitive({
@@ -166,9 +175,10 @@ function priceChart(el, on) {
       avg.applyOptions({ lineType: steps ? LC.LineType.WithSteps : LC.LineType.Simple });
       if (LANG !== lang) { lang = LANG; chart.applyOptions({ localization: { locale: lang } }); }      // axis dates are cached
     },
-    clear() { plan = null; marks = []; this.bars([], digits, pip, steps); },
+    clear() { plan = run = null; marks = []; this.bars([], digits, pip, steps); },
     plan(p) { plan = p; redraw(); },
     levels(l) { marks = l; redraw(); },
+    run(r) { run = r; redraw(); },
     fit() {
       const space = rows.length && typeof rows[0][0] === "string" ? 8 : 6;
       scale.applyOptions({ barSpacing: space, rightOffset: Math.round(Math.min(210, Math.max(180, width() * .27)) / space) });
@@ -192,4 +202,4 @@ function spread(list, lo, hi) {
 const chartTime = v => typeof v === "number" ? v - new Date(v * 1000).getTimezoneOffset() * 60 : v;
 const dateParts = (v, o) => new Date(typeof v === "string" ? v + "T00:00Z" : v * 1000).toLocaleString(LANG === "zh" ? "zh-CN" : "en-GB", { timeZone: "UTC", ...o });
 const dateText = v => dateParts(v, { weekday: "short", day: "numeric", month: "short", year: "numeric", ...(typeof v === "number" && { hour: "2-digit", minute: "2-digit" }) });
-const axisDate = (v, kind) => dateParts(v, [{ year: "numeric" }, { month: "short" }, { day: "numeric" }][kind] || { hour: "2-digit", minute: "2-digit" });
+const axisDate = (v, kind, weekly) => dateParts(v, [{ year: "numeric" }, { month: "short" }, { day: "numeric", ...(weekly && { month: "short" }) }][kind] || { hour: "2-digit", minute: "2-digit" });

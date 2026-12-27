@@ -69,7 +69,7 @@ function drawings(see, on) {
     }
   }
   function paint(g) {
-    const tall = see.height(), [cx, cy] = see.corner(), dot = ([x, y]) => { g.beginPath(); g.arc(x, y, 4.5, 0, 7); g.fillStyle = "#121212"; g.fill(); g.stroke(); };
+    const tall = see.height(), [cx, cy] = see.corner(), dot = ([x, y]) => { g.beginPath(); g.arc(x, y, 4.5, 0, 7); g.fillStyle = "#0e1116"; g.fill(); g.stroke(); };
     for (const d of shown()) {
       const live = d === picked || d === hot || d === fresh, list = pieces(d), said = [];
       g.strokeStyle = d.kind === "ruler" ? "#bdbdbd" : INK;
@@ -83,7 +83,7 @@ function drawings(see, on) {
       for (const [x1, y, , , v, f] of list) if (f != null && y > 11 && y < tall - 11 && said.every(s => Math.abs(s - y) >= 20)) {
         said.push(y); const text = `${f}   ${see.text(v)}`, wide = g.measureText(text).width + 16;
         let x = Math.max(y < cy + 11 ? cx + 8 : 92, x1 - wide - 10); if (x < x1 + 10 && x + wide > x1 - 9) x = x1 + 10;      // clear of the legend, of support and resistance, and of the handle
-        if (x + wide <= see.width()) see.chip(g, text, x, y, "rgba(18,18,18,.6)", "#d0d0d0");
+        if (x + wide <= see.width()) see.chip(g, text, x, y, "rgba(14,17,22,.62)", "#d0d6de");
       }
       if (live) grips(d).forEach(c => dot(gripAt(d, c)));
       if (d.kind === "ruler") reading(g, d);
@@ -95,7 +95,7 @@ function drawings(see, on) {
     const d = b[1] - a[1], sign = d > 0 ? "+" : d < 0 ? "−" : "", atr = see.rows.at(-1)[6], n = index(b[0]) - index(a[0]);
     const text = [`${sign}${Math.abs(Math.round(d / see.pip)).toLocaleString("en-US")} ${t("pips")}`, atr && `${(Math.abs(d) / atr).toFixed(1)} ATR`, `${sign}${Math.abs(d / a[1] * 100).toFixed(2)}%`, t(Math.abs(n) === 1 ? "candle" : "candles", { a: Math.abs(n) })].filter(Boolean).join(" · ");
     const wide = g.measureText(text).width + 16, inside = (v, lo, hi) => Math.max(lo, Math.min(v, hi));
-    see.chip(g, text, inside((ax + bx - wide) / 2, 6, see.width() - wide - 6), inside(by + (d > 0 ? -18 : 18), 14, see.height() - 14), "rgba(43,43,43,.95)", "#efefef");
+    see.chip(g, text, inside((ax + bx - wide) / 2, 6, see.width() - wide - 6), inside(by + (d > 0 ? -18 : 18), 14, see.height() - 14), "rgba(36,45,60,.96)", "#e8edf3");
   }
 
   /* ---------- changes ---------- */

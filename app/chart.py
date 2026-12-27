@@ -11,14 +11,14 @@ MAX_4H = 1600               # about a year
 
 
 def candles(symbol, frame, live=False, now=None):
-    """{"bars": [[time, open, high, low, close, average, atr], ...], "price": last,
-    "support", "resistance"}. time is a date for W and D and unix seconds for 4H. The
+    """{"bars": [[time, open, high, low, close, average, atr], ...], "price": last, "open": whether
+    the market is, "support", "resistance"}. time is a date for W and D and unix seconds for 4H. The
     average, ATR and levels are weekly in every frame; D and 4H show the average known
     before that week began. live asks Yahoo for the latest price first, otherwise only
     the cache is read."""
     now = now or dt.datetime.now(market.UTC)
     four = market.cached_intraday(symbol)
-    if live and (market.is_open(now) or not four):
+    if live and (market.trades(now.timestamp()) or not four):
         try:
             four = market.intraday(symbol, now, LIVE_EVERY)
         except Exception:  # noqa: BLE001 - keep drawing what we have
@@ -46,12 +46,13 @@ def candles(symbol, frame, live=False, now=None):
             rows = [(b, before.get(market.week_key(b[0]))) for b in four[-MAX_4H:]]
     bars = [[b[0], *market.short(b[1:]), *(line or (None, None))] for b, line in rows]
     support, resistance = engine.swing_levels(closed[-104:], price) if closed else (None, None)
-    return {"symbol": symbol, "frame": frame, "bars": bars, "price": price,
+    return {"symbol": symbol, "frame": frame, "bars": bars, "price": price, "open": market.trades(now.timestamp()),
             "support": support, "resistance": resistance}
 
 
 def _weeks(symbol, four, now):
-    """Weekly bars, with the week in progress brought up to date."""
+    """Weekly bars, with the week in progress brought up to date. The last week of an exotic, which the
+    scan takes as it comes, gets its close from the hourly prices as well."""
     weeks = market.clean(market.cached_weekly(symbol))[0]
     this = (market.last_closed_week(now) + dt.timedelta(days=7)).isoformat()
     for key, o, h, l, c in market.group(four[-60:], market.week_key):
@@ -61,6 +62,9 @@ def _weeks(symbol, four, now):
                 weeks[-1] = dict(b, h=max(b["h"], h), l=min(b["l"], l), c=c)
             else:
                 weeks.append({"week": key, "o": o, "h": h, "l": l, "c": c})
+        elif weeks and weeks[-1]["week"] == key and market.group_of(symbol) == "exotic":
+            b = weeks[-1]
+            weeks[-1] = dict(b, h=max(b["h"], c), l=min(b["l"], c), c=c)
     return weeks
 
 

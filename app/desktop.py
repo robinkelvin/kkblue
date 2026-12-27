@@ -100,7 +100,7 @@ def main():
         ctypes.windll.user32.MessageBoxW(None, NO_WEBVIEW2, TITLE, 0x40)
     else:
         spot = place()
-        webview.create_window(TITLE, url, **spot, min_size=(min(980, spot["width"]), min(640, spot["height"])), background_color="#121212")
+        webview.create_window(TITLE, url, **spot, min_size=(min(980, spot["width"]), min(640, spot["height"])), background_color="#0e1116")
         webview.start()                                              # until the window is closed
     server.leave()
 
