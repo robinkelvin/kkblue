@@ -64,7 +64,9 @@ window.T = {
   free([ax, ay], [bx, by]) { const own = ["entry", "stop", "target"].map(k => box().top + graph.yOf(+drafts[sel][k]));
     for (let k = 30; k < 70; k++) { const x = ax + (bx - ax) * k / 100, y = ay + (by - ay) * k / 100; if (own.every(v => Math.abs(v - y) > 12)) return [x, y]; } },
   /* how much of a light line there is right under a falling run, or over a rising one, from its first candle to its last */
-  bracket() { const p = cur(), r = T.rows(), z = r.findIndex(x => x[0] === p.week), leg = r.slice(z - p.run + 1, z + 1), up = p.dir > 0, k = devicePixelRatio, left = Math.round(T.X(z - p.run + 1) * k), wide = Math.round(T.X(z) * k) - left;
+  bracket() { if (!bars[sel + frame]?.bars?.length) return 0;      /* a new scan has just cleared the candles: not drawn yet */
+    const p = cur(), r = T.rows(), z = r.findIndex(x => x[0] === p.week), leg = r.slice(z - p.run + 1, z + 1), up = p.dir > 0, k = devicePixelRatio, left = Math.round(T.X(z - p.run + 1) * k), wide = Math.round(T.X(z) * k) - left;
+    if (z < 0 || wide < 1) return 0;
     const edge = graph.yOf(up ? Math.max(...leg.map(x => x[2])) : Math.min(...leg.map(x => x[3]))); let best = 0;
     for (const c of host.querySelectorAll("canvas")) for (let y = 3 * k; y < 16 * k; y++) { const line = c.getContext("2d").getImageData(left, Math.round(edge * k + (up ? -y : y)), wide, 1).data; let n = 0;
       for (let i = 0; i < line.length; i += 4) n += line[i] > 100 && line[i] === line[i + 1] && line[i] === line[i + 2]; best = Math.max(best, n / wide); }
