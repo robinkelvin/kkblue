@@ -170,3 +170,4 @@ nav strong{display:flex;align-items:center;gap:9px;font-size:15px;letter-spacing
 .bcard{background:var(--panel)}.count{background:var(--panel)}
 #tabs button{white-space:nowrap}
 @media(max-width:1060px){#tabs button{gap:8px;padding:8px 8px}#tabs [data-v=pairs] .num{display:none}#tabs [aria-current]::before{left:-12px}.hstats div{padding:7px 6px}.hstats small{font-size:11px}.hstats b{font-size:15px}.hero{padding:12px}}
+@media(max-height:760px){.dock{max-height:276px;gap:8px 18px;padding-top:8px}.dock>section{padding:0;border:0;background:none}.dtabs.seg button{padding:3px 12px}}

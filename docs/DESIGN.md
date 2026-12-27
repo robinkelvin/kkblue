@@ -92,6 +92,9 @@ nav 184 px | list 296 px | chart (fills)          | plan / news 320 px  (when th
   so put what must stay visible first.
 - The panel under or beside the chart has a maximum height and scrolls. Its rows are `max-content`
   (`grid-auto-rows`), so nothing in it can be squeezed and slide under its neighbour.
+- In windows 760 px tall or less (a laptop at 150% scaling, GitHub's test machines) the plan cards turn back into
+  flat sections and the panel gets 276 px, so "Save plan" is visible without scrolling. Check every layout change
+  at 1024 × 720.
 
 ## 6. Components
 
